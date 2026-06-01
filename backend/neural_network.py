@@ -1,15 +1,32 @@
 import numpy as np
 import pandas as pd
-import joblib                          # replaces pickle — faster for numpy arrays
+import joblib
 import torch
 import torch.nn as nn
 import torch.optim as optim
+from typing import Optional
 
 
+# ── Feature columns — 19 Kaggle features ─────────────────────
+FEATURE_COLUMNS = [
+    "Hours_Studied", "Attendance", "Parental_Involvement",
+    "Access_to_Resources", "Extracurricular_Activities", "Sleep_Hours",
+    "Previous_Scores", "Motivation_Level", "Internet_Access",
+    "Tutoring_Sessions", "Family_Income", "Teacher_Quality",
+    "School_Type", "Peer_Influence", "Physical_Activity",
+    "Learning_Disabilities", "Parental_Education_Level",
+    "Distance_from_Home", "Gender",
+]
+
+
+# ============================================================
+# 🔧  NumpyScaler — replaces MinMaxScaler
+# ============================================================
 class NumpyScaler:
     """
     Scales features to [0, 1] using min/max.
-    Replaces sklearn's MinMaxScaler — no extra dependency needed.
+    Scales as float64 first to avoid precision loss on large values,
+    then converts to float32 after scaling.
     """
     def __init__(self):
         self.X_min = None
@@ -17,13 +34,21 @@ class NumpyScaler:
 
     def fit_transform(self, X: np.ndarray) -> np.ndarray:
         """Learn min/max from data and scale it."""
+        X = self._to_numpy_f64(X)        # float64 for precision during scaling
         self.X_min = X.min(axis=0)
         self.X_max = X.max(axis=0)
-        return self._scale(X)
+        return self._scale(X).astype(np.float32)   # convert after scaling — safe
 
     def transform(self, X: np.ndarray) -> np.ndarray:
         """Scale new data using already learned min/max."""
-        return self._scale(X)
+        X = self._to_numpy_f64(X)
+        return self._scale(X).astype(np.float32)
+
+    def _to_numpy_f64(self, X):
+        """Convert any input to float64 numpy array."""
+        if isinstance(X, pd.DataFrame):
+            return X.to_numpy(dtype=np.float64)
+        return np.asarray(X, dtype=np.float64)
 
     def _scale(self, X: np.ndarray) -> np.ndarray:
         denom = self.X_max - self.X_min
@@ -31,11 +56,11 @@ class NumpyScaler:
         return (X - self.X_min) / denom
 
 
+# ============================================================
+# 🔧  NumPy — replaces train_test_split
+# ============================================================
 def train_test_split_numpy(X, y, test_size=0.2, seed=42):
-    """
-    Splits data into train/test sets.
-    Replaces sklearn's train_test_split — pure numpy.
-    """
+    """Splits data into train/test sets — pure numpy."""
     np.random.seed(seed)
     indices   = np.random.permutation(len(X))
     test_n    = int(len(X) * test_size)
@@ -44,8 +69,11 @@ def train_test_split_numpy(X, y, test_size=0.2, seed=42):
     return X[train_idx], X[test_idx], y[train_idx], y[test_idx]
 
 
+# ============================================================
+# 🔧  NumPy — replaces mean_squared_error
+# ============================================================
 def mse(y_true: np.ndarray, y_pred: np.ndarray) -> float:
-    """Mean Squared Error — replaces sklearn's mean_squared_error."""
+    """Mean Squared Error."""
     return float(np.mean((y_true - y_pred) ** 2))
 
 def rmse(y_true: np.ndarray, y_pred: np.ndarray) -> float:
@@ -53,52 +81,74 @@ def rmse(y_true: np.ndarray, y_pred: np.ndarray) -> float:
     return float(np.sqrt(mse(y_true, y_pred)))
 
 
+# ============================================================
+# 🧠  PyTorch Neural Network — replaces MLPRegressor
+# ============================================================
 class MLP(nn.Module):
     """
-    3-layer MLP for regression.
-    Replaces sklearn's MLPRegressor.
-    Architecture: 4 → 64 → 32 → 16 → 1
+    4-layer MLP for regression.
+    Updated architecture for 19 input features:
+    19 → 128 → 64 → 32 → 16 → 1
+    Original was 4 → 64 → 32 → 16 → 1 for only 4 features.
+    Larger first layer needed to handle more input features.
     """
-    def __init__(self, input_size: int = 4):
+    def __init__(self, input_size: int = 19):
         super().__init__()
         self.network = nn.Sequential(
-            nn.Linear(input_size, 64),
+            nn.Linear(input_size, 128),   # wider — handles 19 features
+            nn.ReLU(),
+            nn.Linear(128, 64),
             nn.ReLU(),
             nn.Linear(64, 32),
             nn.ReLU(),
             nn.Linear(32, 16),
             nn.ReLU(),
-            nn.Linear(16, 1)            # single output — predicted score
+            nn.Linear(16, 1)              # single output — predicted score
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.network(x).squeeze(1)
 
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        """Convenience method — replaces sklearn's model.predict()."""
+        self.eval()
+        with torch.no_grad():
+            X_t = torch.tensor(np.asarray(X, dtype=np.float32))
+            preds = self(X_t).numpy()
+        return preds
 
+
+# ============================================================
+# 🧠  Training loop — replaces model.fit()
+# ============================================================
 def train_model(
     X_train: np.ndarray,
     y_train: np.ndarray,
     epochs: int = 500,
     lr: float = 0.001,
     patience: int = 20,
+    seed: Optional[int] = None,
 ) -> MLP:
     """
     Train one MLP instance using PyTorch.
     Includes early stopping to prevent overfitting.
-    Replaces MLPRegressor.fit().
     """
+    if seed is not None:
+        torch.manual_seed(seed)
+        np.random.seed(seed)
+
     # Convert numpy → torch tensors
     X_t = torch.tensor(X_train, dtype=torch.float32)
     y_t = torch.tensor(y_train, dtype=torch.float32)
 
     # Validation split for early stopping (10% of training data)
-    val_n    = max(1, int(len(X_t) * 0.1))
+    val_n        = max(1, int(len(X_t) * 0.1))
     X_val, y_val = X_t[-val_n:], y_t[-val_n:]
     X_tr,  y_tr  = X_t[:-val_n], y_t[:-val_n]
 
     model     = MLP(input_size=X_train.shape[1])
-    optimizer = optim.Adam(model.parameters(), lr=lr)   # replaces solver="adam"
-    loss_fn   = nn.MSELoss()                             # replaces mean_squared_error in training
+    optimizer = optim.Adam(model.parameters(), lr=lr)
+    loss_fn   = nn.MSELoss()
 
     best_val_loss = float("inf")
     best_weights  = None
@@ -106,16 +156,16 @@ def train_model(
 
     model.train()
     for epoch in range(epochs):
-        # --- Forward pass ---
+        # Forward pass
         optimizer.zero_grad()
         preds = model(X_tr)
         loss  = loss_fn(preds, y_tr)
 
-        # --- Backward pass ---
+        # Backward pass
         loss.backward()
         optimizer.step()
 
-        # --- Early stopping check ---
+        # Early stopping check
         model.eval()
         with torch.no_grad():
             val_loss = loss_fn(model(X_val), y_val).item()
@@ -128,20 +178,20 @@ def train_model(
         else:
             no_improve += 1
             if no_improve >= patience:
-                break                   # stop early — no improvement for 'patience' epochs
+                break
 
-    # Restore best weights found during training
+    # Restore best weights
     if best_weights:
         model.load_state_dict(best_weights)
 
     return model
 
 
+# ============================================================
+# 🔧  Prediction helper — replaces model.predict()
+# ============================================================
 def predict(model: MLP, X: np.ndarray) -> np.ndarray:
-    """
-    Run inference on numpy array.
-    Replaces sklearn's model.predict().
-    """
+    """Run inference on numpy array."""
     model.eval()
     with torch.no_grad():
         X_t   = torch.tensor(X, dtype=torch.float32)
@@ -149,16 +199,26 @@ def predict(model: MLP, X: np.ndarray) -> np.ndarray:
     return preds
 
 
+# ============================================================
+# 🧬  Genetic Algorithm Optimization
+# ============================================================
 def genetic_optimization(data: pd.DataFrame, generations: int = 5, population_size: int = 5):
-   
+    """
+    Genetic algorithm over multiple PyTorch MLP models.
+    Each individual is a freshly trained MLP (random weight init = mutation).
+    Selection keeps the lowest RMSE model across all generations.
+    """
 
     # --- Feature / target separation -----------------------
-    X = data.drop("Final_Score", axis=1).values.astype(np.float32)
+    X = data.drop("Final_Score", axis=1)
     y = data["Final_Score"].values.astype(np.float32)
 
-    # --- Scale — replaces MinMaxScaler ---------------------
+    print(f"📊 Features : {X.shape[1]} columns, {X.shape[0]} rows")
+    print(f"🎯 Target   : Final_Score — range {y.min():.0f} to {y.max():.0f}")
+
+    # --- Scale — float64 first then convert to float32 -----
     scaler   = NumpyScaler()
-    X_scaled = scaler.fit_transform(X)
+    X_scaled = scaler.fit_transform(X)         # returns float32 safely
 
     # --- Split — replaces train_test_split -----------------
     X_train, X_test, y_train, y_test = train_test_split_numpy(
@@ -168,15 +228,16 @@ def genetic_optimization(data: pd.DataFrame, generations: int = 5, population_si
     best_model = None
     best_rmse  = float("inf")
 
-    print("🔄 Starting Genetic Optimization…")
+    print(f"\n🔄 Starting Genetic Optimization…")
+    print(f"   Total models to train: {generations * population_size}")
 
     for gen in range(generations):
         print(f"\n  Generation {gen + 1}/{generations}")
 
         for ind in range(population_size):
-            model = train_model(X_train, y_train)           # PyTorch model
-            preds = predict(model, X_test)                  # replaces model.predict()
-            score = rmse(y_test, preds)                     # replaces mean_squared_error
+            model = train_model(X_train, y_train)
+            preds = predict(model, X_test)
+            score = rmse(y_test, preds)
             print(f"    Individual {ind + 1} — RMSE: {score:.4f}")
 
             if score < best_rmse:
@@ -184,11 +245,11 @@ def genetic_optimization(data: pd.DataFrame, generations: int = 5, population_si
                 best_model = model
                 print(f"    ✅ New best — RMSE: {score:.4f}")
 
-    print(f"\n✅ Best RMSE across all generations: {best_rmse:.4f}")
-    print(f"   (predictions are off by ~{best_rmse:.2f} score points on average)")
+    print(f"\n✅ Best RMSE: {best_rmse:.4f}  (off by ~{best_rmse:.2f} points on average)")
 
-    # --- Save — replaces pickle with joblib ----------------
-    joblib.dump((best_model, scaler), "model.pkl")
-    print("💾 model.pkl saved (model + scaler).")
+    # --- Save model + scaler + feature columns -------------
+    # Feature columns saved so app.py always uses correct order
+    joblib.dump((best_model, scaler, FEATURE_COLUMNS), "model.pkl")
+    print("💾 model.pkl saved (model + scaler + feature columns).")
 
     return best_model, scaler

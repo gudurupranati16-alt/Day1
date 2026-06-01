@@ -1,29 +1,28 @@
+
+
 import os
 import pandas as pd
-import pickle
-
-# Import training function
 from neural_network import genetic_optimization
 
-# ── 1. Load dataset ─────────────────────────
-CSV_PATH = "students.csv"
+# ── 1. Load cleaned dataset ──────────────────────────────────
+CSV_PATH = "StudentPerformance.csv"
 
 if not os.path.exists(CSV_PATH):
-    raise FileNotFoundError("❌ students.csv not found!")
+    raise FileNotFoundError(
+        "❌ StudentPerformance.csv not found!\n"
+        "   Run prepare_kaggle_data.py first."
+    )
 
 data = pd.read_csv(CSV_PATH)
+print(f"📊 Loaded: {len(data)} rows, {len(data.columns)} columns")
+print(data.head(3))
 
-print(f"📊 Loaded dataset: {len(data)} records")
-print(data.head())
-
-# ── 2. Train model (THIS WAS MISSING ❗)
+# ── 2. Train ─────────────────────────────────────────────────
+# genetic_optimization handles scaling, splitting, training and saving
 model, scaler = genetic_optimization(
     data,
     generations=5,
     population_size=5
 )
 
-# ── 3. Save model (NOW THIS WILL WORK ✅)
-
-
-print("🎉 Model trained and saved as model.pkl!")
+print("\n🎉 Done! model.pkl saved — run app.py to start the server.")
